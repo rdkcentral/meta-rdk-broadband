@@ -1,0 +1,75 @@
+Index: git/Misc/Portable.h
+===================================================================
+--- git.orig/Misc/Portable.h
++++ git/Misc/Portable.h
+@@ -193,7 +193,7 @@ struct link_state_notify_t
+ #define SRV_KEYMAP_FILE    "/var/lib/dibbler/AAA/keys-mapping"
+ #endif
+ 
+-#define SRVLOG_FILE        "/var/log/dibbler/dibbler-server.log"
++#define SRVLOG_FILE        "/rdklogs/logs/dibbler-server.log"
+ #define RELLOG_FILE        "/var/log/dibbler/dibbler-relay.log"
+ #define NULLFILE           "/dev/null"
+ 
+Index: git/Port-linux/dibbler-client.cpp
+===================================================================
+--- git.orig/Port-linux/dibbler-client.cpp
++++ git/Port-linux/dibbler-client.cpp
+@@ -35,6 +35,35 @@ std::string CLNTCONF_FILE(DEFAULT_CLNTCO
+ std::string CLNTLOG_FILE(DEFAULT_CLNTLOG_FILE);
+ std::string CLNTPID_FILE(DEFAULT_CLNTPID_FILE);
+ 
++std::string clientConfParseInterface(std::string& cfg_filename)
++{
++	const std::string INTRFACE_SEARCH_STRING = "iface";
++	std::string interfaceName = "";
++
++	if(cfg_filename.empty()) {
++	   cfg_filename = DEFAULT_CLNTCONF_FILE;
++	}
++
++	std::ifstream dibblerClientConf(cfg_filename.c_str());
++	if (!dibblerClientConf.is_open()) {
++	    return "";
++	}
++
++	std::string line = "";
++	while (std::getline(dibblerClientConf, line)) {
++	    size_t pos = line.find(INTRFACE_SEARCH_STRING);
++	    if (pos != std::string::npos) {
++		std::istringstream iss(line.substr(pos + INTRFACE_SEARCH_STRING.length()));
++		if (iss >> interfaceName) {
++		    break;
++		}
++	    }
++	}
++
++	dibblerClientConf.close();
++	return interfaceName;
++}
++
+ void signal_handler(int n) {
+     Log(Crit) << "Signal received. Shutting down." << LogEnd;
+     ptr->stop();
+@@ -142,6 +171,7 @@ int help() {
+ int main(int argc, char * argv[])
+ {
+     int result = -1;
++    std::string interfaceName;
+ 
+     // If at least one parameter (command) is not specified, then...
+     if (argc < 2) {
+@@ -164,7 +194,12 @@ int main(int argc, char * argv[])
+                 WORKDIR = string(optarg);
+                 CLNTPID_FILE = string(optarg) + "/client.pid";
+                 CLNTCONF_FILE = string(optarg) + "/client.conf";
+-                CLNTLOG_FILE = string(optarg) + "/client.log";
++		interfaceName = clientConfParseInterface(CLNTCONF_FILE);
++		if (interfaceName.empty()) {
++		    CLNTLOG_FILE = "/rdklogs/logs/dibbler_client.log";
++		} else {
++		    CLNTLOG_FILE = "/rdklogs/logs/dibbler_client_" + interfaceName + ".log";
++		}
+                 break;
+             default:
+                 help();
