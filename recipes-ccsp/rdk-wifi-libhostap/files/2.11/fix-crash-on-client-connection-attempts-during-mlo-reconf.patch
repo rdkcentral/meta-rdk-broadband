@@ -1,0 +1,276 @@
+Includes upstream hostap commits:
+  5f6124cdbf26 ("AP MLD: Clear wpa_sm entries for all STAs when freeing a wpa_sm")
+  0435c06fc270 ("AP MLD: Update partner link wpa_sm pointers more consistently")
+  3c98f62ac942 ("AP MLD: Clear wpa_sm entries for all STAs more thoroughly")
+
+--- a/source/hostap-2.11/src/ap/hostapd.c
++++ b/source/hostap-2.11/src/ap/hostapd.c
+@@ -175,6 +175,9 @@ static void hostapd_reload_bss(struct ho
+ 			wpa_printf(MSG_ERROR, "Failed to configure WPA IE for "
+ 				   "the kernel driver.");
+ 	} else if (hapd->wpa_auth) {
++#ifdef CONFIG_IEEE80211BE
++		wpa_auth_ml_clear_sm_refs(hapd->wpa_auth);
++#endif /* CONFIG_IEEE80211BE */
+ 		wpa_deinit(hapd->wpa_auth);
+ 		hapd->wpa_auth = NULL;
+ 		hostapd_set_privacy(hapd, 0);
+--- a/source/hostap-2.11/src/ap/ieee802_11.c
++++ b/source/hostap-2.11/src/ap/ieee802_11.c
+@@ -3226,6 +3226,16 @@ static void handle_auth(struct hostapd_d
+ 			os_memcpy(sta->mld_info.links[link_id].local_addr,
+ 				  hapd->own_addr, ETH_ALEN);
+ 		}
++
++		if ((!(sta->flags & WLAN_STA_MFP) ||
++		     !ap_sta_is_authorized(sta)) && sta->wpa_sm) {
++			struct wpa_state_machine *sm = sta->wpa_sm;
++
++			clear_wpa_sm_for_each_partner_link(hapd, sta);
++			clear_wpa_sm_for_all_sta(hapd, sm);
++			wpa_auth_sta_deinit(sm);
++			sta->wpa_sm = NULL;
++		}
+ 	}
+ #endif /* CONFIG_IEEE80211BE */
+ 
+@@ -4525,16 +4535,31 @@ static int __check_assoc_ies(struct host
+ 
+ out:
+ 	if (resp != WLAN_STATUS_SUCCESS || assoc_wpa_sm) {
+-		wpa_auth_sta_deinit(sta->wpa_sm);
++		struct wpa_state_machine *sm = sta->wpa_sm;
++
++#ifdef CONFIG_IEEE80211BE
++		clear_wpa_sm_for_each_partner_link(hapd, sta);
++		clear_wpa_sm_for_all_sta(hapd, sm);
++#endif /* CONFIG_IEEE80211BE */
++
++		wpa_auth_sta_deinit(sm);
+ 
+ 		/* Only keep a reference to the main wpa_sm and drop the
+ 		 * per-link instance.
+ 		 * This reference is needed during group rekey handling.
+ 		 */
+-		if (resp == WLAN_STATUS_SUCCESS)
++		if (resp == WLAN_STATUS_SUCCESS) {
+ 			sta->wpa_sm = assoc_wpa_sm;
+-		else
++#ifdef CONFIG_IEEE80211BE
++			set_wpa_sm_for_each_partner_link(hapd, sta,
++							 assoc_wpa_sm);
++#endif /* CONFIG_IEEE80211BE */
++		} else {
+ 			sta->wpa_sm = NULL;
++#ifdef CONFIG_IEEE80211BE
++			clear_wpa_sm_for_each_partner_link(hapd, sta);
++#endif /* CONFIG_IEEE80211BE */
++		}
+ 	}
+ 
+ 	return resp;
+--- a/source/hostap-2.11/src/ap/sta_info.c
++++ b/source/hostap-2.11/src/ap/sta_info.c
+@@ -201,8 +201,8 @@ static void __ap_free_sta(struct hostapd
+ 
+ 
+ #ifdef CONFIG_IEEE80211BE
+-static void clear_wpa_sm_for_each_partner_link(struct hostapd_data *hapd,
+-					       struct sta_info *psta)
++void set_wpa_sm_for_each_partner_link(struct hostapd_data *hapd,
++				      struct sta_info *psta, struct wpa_state_machine *wpa_sm)
+ {
+ 	struct sta_info *lsta;
+ 	struct hostapd_data *lhapd;
+@@ -215,8 +215,43 @@ static void clear_wpa_sm_for_each_partne
+ 			continue;
+ 
+ 		lsta = ap_get_sta(lhapd, psta->addr);
+-		if (lsta)
+-			lsta->wpa_sm = NULL;
++		if (lsta) {
++			if (lsta->wpa_sm && lsta->wpa_sm != wpa_sm)
++				wpa_printf(MSG_DEBUG,
++					   "AP MLD: Replacing lsta->wpa_sm %p with %p for a partner link",
++					   lsta->wpa_sm, wpa_sm);
++			lsta->wpa_sm = wpa_sm;
++		}
++	}
++}
++
++
++void clear_wpa_sm_for_each_partner_link(struct hostapd_data *hapd,
++					struct sta_info *psta)
++{
++	set_wpa_sm_for_each_partner_link(hapd, psta, NULL);
++}
++
++
++void clear_wpa_sm_for_all_sta(struct hostapd_data *hapd,
++			      struct wpa_state_machine *wpa_sm)
++{
++	struct hostapd_data *lhapd;
++
++	if (!hapd->mld)
++		return;
++
++	for_each_mld_link(lhapd, hapd) {
++		struct sta_info *sta;
++
++		for (sta = lhapd->sta_list; sta; sta = sta->next) {
++			if (sta->wpa_sm == wpa_sm) {
++				wpa_printf(MSG_DEBUG,
++					   "AP MLD: Clearing to be freed wpa_sm=%p pointer from sta=%p",
++					   sta->wpa_sm, sta);
++				sta->wpa_sm = NULL;
++			}
++		}
+ 	}
+ }
+ #endif /* CONFIG_IEEE80211BE */
+@@ -356,17 +391,20 @@ void ap_free_sta(struct hostapd_data *ha
+ 	ieee802_1x_free_station(hapd, sta);
+ 
+ #ifdef CONFIG_IEEE80211BE
++	/* Release group references in case non-association link STA is removed
++	 * before association link STA */
++	if (hostapd_sta_is_link_sta(hapd, sta))
++		wpa_release_link_auth_ref(sta->wpa_sm, hapd->mld_link_id);
+ 	if (!ap_sta_is_mld(hapd, sta) ||
+ 	    hapd->mld_link_id == sta->mld_assoc_link_id) {
+-		wpa_auth_sta_deinit(sta->wpa_sm);
++		struct wpa_state_machine *sm = sta->wpa_sm;
++
+ 		/* Remove references from partner links. */
+ 		clear_wpa_sm_for_each_partner_link(hapd, sta);
+-	}
+ 
+-	/* Release group references in case non-association link STA is removed
+-	 * before association link STA */
+-	if (hostapd_sta_is_link_sta(hapd, sta))
+-		wpa_release_link_auth_ref(sta->wpa_sm, hapd->mld_link_id);
++		clear_wpa_sm_for_all_sta(hapd, sm);
++		wpa_auth_sta_deinit(sm);
++	}
+ #else /* CONFIG_IEEE80211BE */
+ 	wpa_auth_sta_deinit(sta->wpa_sm);
+ #endif /* CONFIG_IEEE80211BE */
+@@ -972,8 +1010,11 @@ static void ap_sta_disconnect_common(str
+ #ifdef CONFIG_IEEE80211BE
+ 	if (!hapd->conf->mld_ap ||
+ 	    hapd->mld_link_id == sta->mld_assoc_link_id) {
+-		wpa_auth_sta_deinit(sta->wpa_sm);
++		struct wpa_state_machine *sm = sta->wpa_sm;
++
+ 		clear_wpa_sm_for_each_partner_link(hapd, sta);
++		clear_wpa_sm_for_all_sta(hapd, sm);
++		wpa_auth_sta_deinit(sm);
+ 	}
+ #else /* CONFIG_IEEE80211BE */
+ 	wpa_auth_sta_deinit(sta->wpa_sm);
+--- a/source/hostap-2.11/src/ap/sta_info.h
++++ b/source/hostap-2.11/src/ap/sta_info.h
+@@ -455,5 +455,10 @@ static inline void ap_sta_set_mld(struct
+ void ap_sta_free_sta_profile(struct mld_info *info);
+ 
+ void hostapd_free_link_stas(struct hostapd_data *hapd);
+-
++void set_wpa_sm_for_each_partner_link(struct hostapd_data *hapd,
++				      struct sta_info *psta, struct wpa_state_machine *wpa_sm);
++void clear_wpa_sm_for_each_partner_link(struct hostapd_data *hapd,
++					struct sta_info *psta);
++void clear_wpa_sm_for_all_sta(struct hostapd_data *hapd,
++			      struct wpa_state_machine *wpa_sm);
+ #endif /* STA_INFO_H */
+--- a/source/hostap-2.11/src/ap/wpa_auth.c
++++ b/source/hostap-2.11/src/ap/wpa_auth.c
+@@ -151,6 +151,7 @@ void wpa_release_link_auth_ref(struct wp
+ 			wpa_group_put(sm->mld_links[link_id].wpa_auth,
+ 				      sm->mld_links[link_id].wpa_auth->group);
+ 			sm->mld_links[link_id].wpa_auth = NULL;
++			sm->mld_links[link_id].valid = false;
+ 		}
+ 	}
+ }
+@@ -236,6 +237,51 @@ wpa_get_primary_auth(struct wpa_authenti
+ }
+ 
+ 
++#ifdef CONFIG_IEEE80211BE
++struct wpa_auth_ml_clear_refs_ctx {
++	struct wpa_authenticator *dying_auth;
++	int link_id;
++};
++
++
++static int wpa_auth_ml_clear_sm_refs_cb(struct wpa_state_machine *sm, void *ctx)
++{
++	struct wpa_auth_ml_clear_refs_ctx *c = ctx;
++
++	if (!sm)
++		return 0;
++
++	if (c->link_id < MAX_NUM_MLD_LINKS &&
++	    sm->mld_links[c->link_id].wpa_auth == c->dying_auth) {
++		sm->mld_links[c->link_id].wpa_auth = NULL;
++		sm->mld_links[c->link_id].valid = false;
++	}
++
++	return 0;
++}
++
++
++static int wpa_auth_ml_clear_sm_refs_auth_cb(struct wpa_authenticator *auth,
++					     void *ctx)
++{
++	wpa_auth_for_each_sta(auth, wpa_auth_ml_clear_sm_refs_cb, ctx);
++	return 0;
++}
++
++void wpa_auth_ml_clear_sm_refs(struct wpa_authenticator *wpa_auth)
++{
++	struct wpa_auth_ml_clear_refs_ctx ctx;
++
++	if (!wpa_auth || !wpa_auth->is_ml)
++		return;
++
++	ctx.dying_auth = wpa_auth;
++	ctx.link_id = wpa_auth->link_id;
++
++	wpa_auth_for_each_auth(wpa_auth, wpa_auth_ml_clear_sm_refs_auth_cb, &ctx);
++}
++#endif /* CONFIG_IEEE80211BE */
++
+ static inline int wpa_auth_mic_failure_report(
+ 	struct wpa_authenticator *wpa_auth, const u8 *addr)
+ {
+@@ -1079,6 +1125,7 @@ static void wpa_free_sta_sm(struct wpa_s
+ 		wpa_group_put(sm->mld_links[link_id].wpa_auth,
+ 			      sm->mld_links[link_id].wpa_auth->group);
+ 		sm->mld_links[link_id].wpa_auth = NULL;
++		sm->mld_links[link_id].valid = false;
+ 	}
+ #endif /* CONFIG_IEEE80211BE */
+ 	wpa_group_put(sm->wpa_auth, sm->group);
+--- a/source/hostap-2.11/src/ap/wpa_auth.h
++++ b/source/hostap-2.11/src/ap/wpa_auth.h
+@@ -659,6 +659,7 @@ void wpa_auth_ml_get_key_info(struct wpa
+ 
+ void wpa_release_link_auth_ref(struct wpa_state_machine *sm,
+ 			       int release_link_id);
++void wpa_auth_ml_clear_sm_refs(struct wpa_authenticator *wpa_auth);
+ 
+ #if defined(CONFIG_IEEE80211BE) && defined(CONFIG_DRIVER_BRCM)
+ #define MAX_NUM_LINKS 			4
+--- a/source/hostap-2.11/src/ap/wpa_auth_glue.c
++++ b/source/hostap-2.11/src/ap/wpa_auth_glue.c
+@@ -1940,6 +1940,9 @@ void hostapd_deinit_wpa(struct hostapd_d
+ 
+ 	rsn_preauth_iface_deinit(hapd);
+ 	if (hapd->wpa_auth) {
++#ifdef CONFIG_IEEE80211BE
++		wpa_auth_ml_clear_sm_refs(hapd->wpa_auth);
++#endif /* CONFIG_IEEE80211BE */
+ 		wpa_deinit(hapd->wpa_auth);
+ 		hapd->wpa_auth = NULL;
+ 

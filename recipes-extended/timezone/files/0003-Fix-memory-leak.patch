@@ -1,0 +1,21 @@
+From 7547a615aecc05e211b39e29c6c2fa836570023a Mon Sep 17 00:00:00 2001
+From: "saravanakumar.k" <saravanakumar.k@t-systems.com>
+Date: Mon, 26 Aug 2024 07:09:49 +0000
+Subject: [PATCH] Fix memory leak in CcspPandM
+
+---
+ zdump.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/zdump.c b/zdump.c
+index b9eeda5..aa6fb51 100644
+--- a/zdump.c
++++ b/zdump.c
+@@ -813,6 +813,7 @@ int time_translate(char * region, char ** output)
+     if (!tz)
+         return -1;
+     show(tz, region, now, false, output);
++    tzfree(tz);
+     return 0;
+ }
+ 

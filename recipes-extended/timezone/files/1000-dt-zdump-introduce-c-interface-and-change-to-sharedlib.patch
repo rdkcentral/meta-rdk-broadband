@@ -1,0 +1,242 @@
+ORIGIN:
+ Deutsche Telekom
+
+DESCRIPTION:
+ This Patch is created to convert zdump utility to a shared library & introduced a C interface time_translate() which could be used to get region time
+
+Features/BugFix:
+ 1) Made changes in Makefile to change zdump utility to a shared library.
+ 2) Introduced a C interface time_translate() which could be used by linking the shared library file. time_translate() API will return region time
+
+RELATED STORY POINT and BUG REPORT:
+ RDKSI-4860 [RDKDR-18] Incorrect Timezone
+
+CONDITIONS TO BE REMOVED (optional)
+
+MAINTAINER:
+ deepak@tataelxsi.co.in
+
+REVISIONS:
+ 20210701 patch creation
+Index: 2018c-r0/zdump.c
+===================================================================
+--- 2018c-r0.orig/zdump.c
++++ 2018c-r0/zdump.c
+@@ -4,6 +4,7 @@
+ */
+ 
+ #include "version.h"
++#include "zdump.h"
+ 
+ /*
+ ** This code has been made independent of the rest of the time
+@@ -100,15 +101,21 @@ static char *	progname;
+ static bool	warned;
+ static bool	errout;
+ 
++#define dumptime(...) DUMPTIME(__VA_ARGS__, NULL, 0)
++#define DUMPTIME(a, b, ...) dumptime(a, b)
++#define show(...) SHOW(__VA_ARGS__, NULL, 0)
++#define SHOW(a, b, c, d, e, ...) show(a, b, c, d, e)
++
+ static char const *abbr(struct tm const *);
+ static intmax_t	delta(struct tm *, struct tm *) ATTRIBUTE_PURE;
+-static void dumptime(struct tm const *);
++static void (dumptime)(struct tm const *, char **);
+ static time_t hunt(timezone_t, char *, time_t, time_t);
+-static void show(timezone_t, char *, time_t, bool);
++static void (show)(timezone_t, char *, time_t, bool, char **);
+ static void showtrans(char const *, struct tm const *, time_t, char const *,
+ 		      char const *);
+ static const char *tformat(void);
+ static time_t yeartot(intmax_t) ATTRIBUTE_PURE;
++int time_translate(char *, char **);
+ 
+ /* Unlike <ctype.h>'s isdigit, this also works if c < 0 | c > UCHAR_MAX. */
+ #define is_digit(c) ((unsigned)(c) - '0' <= 9)
+@@ -409,6 +416,7 @@ _("%s: usage: %s OPTIONS ZONENAME ...\n"
+ 	exit(status);
+ }
+ 
++#ifdef USE_AS_BIN
+ int
+ main(int argc, char *argv[])
+ {
+@@ -604,6 +612,7 @@ main(int argc, char *argv[])
+ 	  return EXIT_FAILURE;
+ 	return EXIT_SUCCESS;
+ }
++#endif
+ 
+ static time_t
+ yeartot(intmax_t y)
+@@ -761,7 +770,7 @@ gmtoff(struct tm const *a, time_t *t, st
+ }
+ 
+ static void
+-show(timezone_t tz, char *zone, time_t t, bool v)
++show(timezone_t tz, char *zone, time_t t, bool v, char ** output)
+ {
+ 	register struct tm *	tmp;
+ 	register struct tm *	gmtmp;
+@@ -779,7 +788,9 @@ show(timezone_t tz, char *zone, time_t t
+ 		printf(" = ");
+ 	}
+ 	tmp = my_localtime_rz(tz, &t, &tm);
+-	dumptime(tmp);
++        if (output != NULL)
++            dumptime(tmp, output);
++        else dumptime(tmp);
+ 	if (tmp != NULL) {
+ 		if (*abbr(tmp) != '\0')
+ 			printf(" %s", abbr(tmp));
+@@ -795,6 +806,16 @@ show(timezone_t tz, char *zone, time_t t
+ 		abbrok(abbr(tmp), zone);
+ }
+ 
++int time_translate(char * region, char ** output)
++{
++    time_t now = time(NULL);
++    timezone_t tz = tzalloc(region);
++    if (!tz)
++        return -1;
++    show(tz, region, now, false, output);
++    return 0;
++}
++
+ #if HAVE_SNPRINTF
+ # define my_snprintf snprintf
+ #else
+@@ -1073,7 +1094,7 @@ tformat(void)
+ }
+ 
+ static void
+-dumptime(register const struct tm *timeptr)
++dumptime(register const struct tm *timeptr, char ** output)
+ {
+ 	static const char	wday_name[][4] = {
+ 		"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"
+@@ -1086,6 +1107,7 @@ dumptime(register const struct tm *timep
+ 	register const char *	mn;
+ 	register int		lead;
+ 	register int		trail;
++        char buf[128] = {0};
+ 
+ 	if (timeptr == NULL) {
+ 		printf("NULL");
+@@ -1123,4 +1145,10 @@ dumptime(register const struct tm *timep
+ 	if (lead == 0)
+ 		printf("%d", trail);
+ 	else	printf("%d%d", lead, ((trail < 0) ? -trail : trail));
++         my_snprintf(buf, sizeof(buf), "%s %s%3d %.2d:%.2d:%.2d %d%d",
++		wn, mn,
++		timeptr->tm_mday, timeptr->tm_hour,
++		timeptr->tm_min, timeptr->tm_sec, lead, ((trail < 0) ? -trail : trail));
++         if (output != NULL)
++             strcpy(*output, buf);
+ }
+Index: 2018c-r0/Makefile
+===================================================================
+--- 2018c-r0.orig/Makefile
++++ 2018c-r0/Makefile
+@@ -426,7 +426,7 @@ GZIPFLAGS=	-9n
+ #MAKE=		make
+ 
+ cc=		cc
+-CC=		$(cc) -DTZDIR='"$(TZDIR)"'
++CC=		$(cc) -DTZDIR='"$(TZDIR)"' -fPIC
+ 
+ AR=		ar
+ 
+@@ -438,7 +438,7 @@ TZDOBJS=	zdump.o localtime.o asctime.o s
+ DATEOBJS=	date.o localtime.o strftime.o asctime.o
+ LIBSRCS=	localtime.c asctime.c difftime.c
+ LIBOBJS=	localtime.o asctime.o difftime.o
+-HEADERS=	tzfile.h private.h
++HEADERS=	tzfile.h private.h zdump.h
+ NONLIBSRCS=	zic.c zdump.c
+ NEWUCBSRCS=	date.c strftime.c
+ SOURCES=	$(HEADERS) $(LIBSRCS) $(NONLIBSRCS) $(NEWUCBSRCS) \
+@@ -471,7 +471,7 @@ TZS_YEAR=	2050
+ TZS=		to$(TZS_YEAR).tzs
+ TZS_NEW=	to$(TZS_YEAR)new.tzs
+ TZS_DEPS=	$(PRIMARY_YDATA) asctime.c localtime.c \
+-			private.h tzfile.h zdump.c zic.c
++			private.h tzfile.h zdump.c zic.c zdump.h
+ ENCHILADA=	$(COMMON) $(DOCS) $(SOURCES) $(DATA) $(MISC) $(TZS) tzdata.zi
+ 
+ # Consult these files when deciding whether to rebuild the 'version' file.
+@@ -499,7 +499,7 @@ VERSION_DEPS= \
+ 
+ SHELL=		/bin/sh
+ 
+-all:		tzselect yearistype zic zdump libtz.a $(TABDATA)
++all:		tzselect yearistype zic libzdump.so libtz.a $(TABDATA)
+ 
+ ALL:		all date $(ENCHILADA)
+ 
+@@ -513,13 +513,13 @@ install:	all $(DATA) $(REDO) $(MANS)
+ 			-t '$(DESTDIR)$(TZDEFAULT)'
+ 		cp -f $(TABDATA) '$(DESTDIR)$(TZDIR)/.'
+ 		cp tzselect '$(DESTDIR)$(BINDIR)/.'
+-		cp zdump '$(DESTDIR)$(ZDUMPDIR)/.'
+ 		cp zic '$(DESTDIR)$(ZICDIR)/.'
+ 		cp libtz.a '$(DESTDIR)$(LIBDIR)/.'
+ 		$(RANLIB) '$(DESTDIR)$(LIBDIR)/libtz.a'
+ 		cp -f newctime.3 newtzset.3 '$(DESTDIR)$(MANDIR)/man3/.'
+ 		cp -f tzfile.5 '$(DESTDIR)$(MANDIR)/man5/.'
+ 		cp -f tzselect.8 zdump.8 zic.8 '$(DESTDIR)$(MANDIR)/man8/.'
++		cp libzdump.so '$(DESTDIR)$(LIBDIR)/.'
+ 
+ INSTALL:	ALL install date.1
+ 		mkdir -p '$(DESTDIR)$(BINDIR)' '$(DESTDIR)$(MANDIR)/man1'
+@@ -549,9 +549,6 @@ version.h:	version
+ 		  >$@.out
+ 		mv $@.out $@
+ 
+-zdump:		$(TZDOBJS)
+-		$(CC) -o $@ $(CFLAGS) $(LDFLAGS) $(TZDOBJS) $(LDLIBS)
+-
+ zic:		$(TZCOBJS)
+ 		$(CC) -o $@ $(CFLAGS) $(LDFLAGS) $(TZCOBJS) $(LDLIBS)
+ 
+@@ -642,6 +639,10 @@ libtz.a:	$(LIBOBJS)
+ 		$(AR) -rc $@ $(LIBOBJS)
+ 		$(RANLIB) $@
+ 
++libzdump.so:	$(TZDOBJS)
++		rm -f $@
++		$(CC) -shared -o $@ $(CFLAGS) $(LDFLAGS) $(TZDOBJS) $(LDLIBS)
++
+ date:		$(DATEOBJS)
+ 		$(CC) -o $@ $(CFLAGS) $(LDFLAGS) $(DATEOBJS) $(LDLIBS)
+ 
+@@ -738,7 +739,7 @@ check_zishrink: tzdata.zi zic leapsecond
+ 
+ clean_misc:
+ 		rm -f core *.o *.out \
+-		  date tzselect version.h zdump zic yearistype libtz.a
++		  date tzselect version.h libzdump.so zic yearistype libtz.a
+ clean:		clean_misc
+ 		rm -fr *.dir tzdata.zi tzdb-*/ $(TZS_NEW)
+ 
+@@ -911,7 +912,7 @@ date.o:		private.h
+ difftime.o:	private.h
+ localtime.o:	private.h tzfile.h
+ strftime.o:	private.h tzfile.h
+-zdump.o:	version.h
++zdump.o:	version.h zdump.h
+ zic.o:		private.h tzfile.h version.h
+ 
+ .KEEP_STATE:
+Index: 2018c-r0/zdump.h
+===================================================================
+--- /dev/null
++++ 2018c-r0/zdump.h
+@@ -0,0 +1,6 @@
++#ifndef ZDUMP_H
++#define ZDUMP_H
++
++int time_translate(char *, char **);
++
++#endif
