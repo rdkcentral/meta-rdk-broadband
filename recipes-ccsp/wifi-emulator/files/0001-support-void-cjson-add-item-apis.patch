@@ -1,0 +1,29 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+Subject: [PATCH] cjson: support void add-item APIs
+
+The target cJSON release declares cJSON_AddItemToObject() and
+cJSON_AddItemToArray() as void.
+
+Upstream-Status: Inappropriate [old dependency compatibility]
+
+---
+ inc/wlan_emu_cjson.h | 8 ++++----
+ 1 file changed, 4 insertions(+), 4 deletions(-)
+
+diff --git a/inc/wlan_emu_cjson.h b/inc/wlan_emu_cjson.h
+--- a/inc/wlan_emu_cjson.h
++++ b/inc/wlan_emu_cjson.h
+@@ -107,1 +107,2 @@
+-        if (cJSON_AddItemToObject(json, key, param) == false) {                                 \
++        cJSON_AddItemToObject(json, key, param);                                                 \
++        if (false) {                                                                             \
+@@ -123,1 +124,2 @@
+-        if (cJSON_AddItemToArray(json, param) == false) {                                         \
++        cJSON_AddItemToArray(json, param);                                                       \
++        if (false) {                                                                             \
+@@ -139,1 +141,2 @@
+-        if (cJSON_AddItemToArray(json, param) == false) {                                         \
++        cJSON_AddItemToArray(json, param);                                                       \
++        if (false) {                                                                             \
+-- 
+2.34.1
