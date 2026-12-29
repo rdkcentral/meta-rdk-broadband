@@ -1,0 +1,47 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+Subject: [PATCH] wifi: use cJSON parser available in target version
+
+The target cJSON release does not provide cJSON_ParseWithLength(). Allocate
+one extra byte to NUL-terminate the input and use cJSON_Parse().
+
+Upstream-Status: Inappropriate [old dependency compatibility]
+
+---
+ src/wifi_hal_rdk_util.c | 5 +++--
+ 1 file changed, 3 insertions(+), 2 deletions(-)
+
+diff --git a/wifi_hal_rdk_util.c b/wifi_hal_rdk_util.c
+--- a/wifi_hal_rdk_util.c
++++ b/wifi_hal_rdk_util.c
+@@ -499,29 +499,30 @@
+         return json;
+     }
+     fseek(fp, 0, SEEK_END);
+     len = ftell(fp);
+     if (len == UINT_MAX) {
+         fclose(fp);
+         return json;
+     }
+     fseek(fp, 0, SEEK_SET);
+ 
+-    buff = malloc(len);
++    buff = malloc(len + 1);
+     if (buff == NULL) {
+         wifi_hal_error_print("%s:%d: Failed to allocate %zu bytes for json file\n", __func__,
+             __LINE__, len);
+         fclose(fp);
+         return NULL;
+     }
+     len = fread(buff, 1, len, fp);
+-    json = cJSON_ParseWithLength(buff, len);
++    buff[len] = '\0';
++    json = cJSON_Parse(buff);
+     if (json == NULL) {
+         const char *const error_ptr = cJSON_GetErrorPtr();
+         wifi_hal_error_print("%s:%d: Error json file parse: %s\n", __func__, __LINE__,
+             (error_ptr ? error_ptr : "UNKNOWN"));
+     }
+     free(buff);
+     fclose(fp);
+     return json;
+ }
